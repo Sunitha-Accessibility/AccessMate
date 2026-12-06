@@ -8,11 +8,7 @@ import re
 from collections import Counter
 from datetime import date, datetime
 
-st.set_page_config(
-    page_title="AccessMate",
-    page_icon="♿",
-    layout="wide"
-)
+st.set_page_config(page_title="AccessMate", page_icon="♿", layout="wide")
 
 FINDING_COLUMNS = [
     "Code", "Area", "Severity", "Page", "Element",
@@ -64,8 +60,6 @@ def inspect_pdf(pdf_bytes):
     headings = []
     page_rows = []
     page_text = {}
-    nodes = []
-    seen = set()
 
     def add(
         code, area, severity, page, element,
@@ -95,7 +89,7 @@ def inspect_pdf(pdf_bytes):
         "Title": safe_str(get(info, "/Title")),
         "Author": safe_str(get(info, "/Author")),
         "Subject": safe_str(get(info, "/Subject")),
-        "Language": safe_str(get(root, "/Lang"))
+        "Language": safe_str(get(root, "/Lang")),
     }
 
     marked = bool(get(get(root, "/MarkInfo"), "/Marked", False))
@@ -107,7 +101,7 @@ def inspect_pdf(pdf_bytes):
             "META_TITLE", "Metadata", "High", None,
             "Document title",
             "Document title metadata is blank or missing.",
-            "Set a meaningful title in PDF document properties."
+            "Set a meaningful title in the PDF document properties."
         )
 
     if not metadata["Language"]:
@@ -134,7 +128,7 @@ def inspect_pdf(pdf_bytes):
             "Create a logical structure tree before assistive-technology testing."
         )
 
-    # Map PDF page objects to page numbers.
+    # Map PDF page object IDs to page numbers.
     page_lookup = {}
 
     try:
@@ -143,7 +137,7 @@ def inspect_pdf(pdf_bytes):
     except Exception:
         pass
 
-    # Page text, image coverage and OCR review.
+    # Page text and image review.
     for pno, page in enumerate(doc, 1):
         text = page.get_text("text") or ""
         page_text[pno] = text
@@ -157,7 +151,7 @@ def inspect_pdf(pdf_bytes):
                 for rect in page.get_image_rects(image[0]):
                     image_area += max(0, rect.width) * max(0, rect.height)
             except Exception:
-                pass
+                continue
 
         page_area = max(1, page.rect.width * page.rect.height)
         coverage = min(1.0, image_area / page_area)
@@ -168,7 +162,7 @@ def inspect_pdf(pdf_bytes):
                 "OCR_REVIEW", "OCR", "Review", pno,
                 "Page content",
                 f"Only {words} extractable words; image coverage estimate is {coverage:.0%}.",
-                "Check whether OCR is needed. Verify OCR text, reading order and language.",
+                "Check whether OCR is needed; verify OCR text, reading order, and language.",
                 "Heuristic"
             )
 
@@ -178,7 +172,7 @@ def inspect_pdf(pdf_bytes):
                 "LOW_TEXT_REVIEW", "PDF content", "Review", pno,
                 "Page content",
                 f"Only {words} extractable words were found.",
-                "Check whether the page is blank, image-only or has extraction problems.",
+                "Check whether the page is blank, image-only, or has extraction problems.",
                 "Heuristic"
             )
 
@@ -193,83 +187,8 @@ def inspect_pdf(pdf_bytes):
             "Page type": page_type
         })
 
-    # Repeated header/footer text review.
-    if len(page_text) >= 2:
-        line_pages = {}
-
-        for pno, text in page_text.items():
-            lines = [
-                re.sub(r"\s+", " ", line).strip()
-                for line in text.splitlines()
-            ]
-            lines = [line for line in lines if len(line) >= 3]
-
-            candidates = set(lines[:4] + lines[-4:])
-
-            for line in candidates:
-                line_pages.setdefault(line, set()).add(pno)
-
-        threshold = max(2, (len(page_text) + 1) // 2)
-
-        for line, pages_seen in line_pages.items():
-            if len(pages_seen) >= threshold:
-                add(
-                    "REPEATED_HEADER_FOOTER_REVIEW",
-                    "Repeated content", "Review",
-                    None, "Repeated page text",
-                    f"Text appears near the top/bottom of {len(pages_seen)} pages: {line[:180]}",
-                    "Check whether this is a running header/footer and whether it is correctly tagged as Artifact or meaningful content.",
-                    "Heuristic; repeated text is not automatically an error"
-                )
-
-    # Generic link text review.
-    generic_link_labels = {
-        "click here", "here", "more", "read more", "learn more",
-        "more info", "link", "this link", "website", "continue"
-    }
-
-    for pno, page in enumerate(doc, 1):
-        try:
-            page_dict = page.get_text("dict")
-
-            for link in page.get_links():
-                rect = link.get("from")
-                if not rect:
-                    continue
-
-                link_rect = pymupdf.Rect(rect)
-                text_parts = []
-
-                for block in page_dict["blocks"]:
-                    if "lines" not in block:
-                        continue
-
-                    for line in block["lines"]:
-                        for span in line["spans"]:
-                            span_rect = pymupdf.Rect(span["bbox"])
-
-                            if span_rect.intersects(link_rect):
-                                text_parts.append(span["text"])
-
-                link_text = " ".join(text_parts).strip()
-
-                normalized = re.sub(
-                    r"\s+", " ", link_text
-                ).strip().lower().strip(" .,:;!?")
-
-                if (
-                    normalized in generic_link_labels
-                    or (normalized and len(normalized) <= 4)
-                ):
-                    add(
-                        "LINK_TEXT_REVIEW", "Links", "Review",
-                        pno, link_text or "Link annotation",
-                        f"Link text may not communicate purpose out of context: {link_text or '[no visible text extracted]'}",
-                        "Review the link's accessible name and surrounding context. Use descriptive text where possible.",
-                        "Heuristic; context can make short link text meaningful"
-                    )
-        except Exception:
-            pass
+    nodes = []
+    seen = set()
 
     def descendants(node, level=0):
         if node is None or level > 60:
@@ -329,7 +248,6 @@ def inspect_pdf(pdf_bytes):
                 "Object key": key
             })
 
-            # Heading tags.
             if re.fullmatch(r"H[1-6]", role):
                 headings.append({
                     "Heading tag": role,
@@ -338,17 +256,17 @@ def inspect_pdf(pdf_bytes):
                     "Text": actual or "Not exposed in structure tree"
                 })
 
-            # Figure alt text review.
+            # Figure alternate text check.
             if role == "Figure" and not alt:
                 add(
-                    "FIGURE_ALT_MISSING", "Images", "Review",
-                    pno, "Figure",
+                    "FIGURE_ALT_MISSING", "Images", "Review", pno,
+                    "Figure",
                     "Figure structure element has no /Alt text.",
                     "Add meaningful alternative text, or confirm that the image is decorative and artifacted.",
                     "Structure check; meaning needs human review"
                 )
 
-            # List item structure.
+            # List item structure review.
             if role == "LI":
                 child_roles = [
                     tag_name(get(x, "/S"))
@@ -358,14 +276,14 @@ def inspect_pdf(pdf_bytes):
 
                 if "LBody" not in child_roles:
                     add(
-                        "LI_LBODY_REVIEW", "Lists", "Review",
-                        pno, "LI",
+                        "LI_LBODY_REVIEW", "Lists", "Review", pno,
+                        "LI",
                         "List item does not appear to contain an LBody child.",
                         "Check list item label/body structure and nested list semantics.",
                         "Heuristic"
                     )
 
-            # Table structure.
+            # Table structure review.
             if role == "Table":
                 table_roles = [
                     tag_name(get(x, "/S"))
@@ -375,8 +293,8 @@ def inspect_pdf(pdf_bytes):
 
                 if "TR" not in table_roles:
                     add(
-                        "TABLE_NO_TR", "Tables", "Review",
-                        pno, "Table",
+                        "TABLE_NO_TR", "Tables", "Review", pno,
+                        "Table",
                         "Table structure does not expose a TR row element.",
                         "Review the table structure and row/cell hierarchy.",
                         "Structure check"
@@ -384,10 +302,10 @@ def inspect_pdf(pdf_bytes):
 
                 if "TH" not in table_roles:
                     add(
-                        "TABLE_NO_TH_REVIEW", "Tables", "Review",
-                        pno, "Table",
+                        "TABLE_NO_TH_REVIEW", "Tables", "Review", pno,
+                        "Table",
                         "No TH header cells were found in this Table structure.",
-                        "Check visually whether the table has headers. If so, tag header cells as TH and associate them correctly.",
+                        "Check visually whether the table has headers; if so, tag header cells as TH and associate them correctly.",
                         "Heuristic; some tables may have no headers"
                     )
 
@@ -423,7 +341,7 @@ def inspect_pdf(pdf_bytes):
     if struct_root is not None:
         walk(get(struct_root, "/K"))
 
-    # Heading level sequence review.
+    # Heading level sequence heuristic.
     previous = None
 
     for heading in headings:
@@ -438,47 +356,6 @@ def inspect_pdf(pdf_bytes):
 
         previous = heading
 
-    # Visual-looking text that may be an untagged heading.
-    for pno, text in page_text.items():
-        tagged_heading_texts = {
-            re.sub(r"\s+", " ", safe_str(h.get("Text"))).strip().lower()
-            for h in headings
-            if h.get("Page") == pno
-            and h.get("Text")
-            and h.get("Text") != "Not exposed in structure tree"
-        }
-
-        for line in text.splitlines():
-            clean = re.sub(r"\s+", " ", line).strip()
-
-            if not clean or len(clean) < 4 or len(clean) > 100:
-                continue
-
-            looks_heading = (
-                (
-                    clean.isupper()
-                    and any(ch.isalpha() for ch in clean)
-                    and len(clean.split()) <= 12
-                )
-                or bool(
-                    re.match(
-                        r"^(chapter|section|results|conclusion|introduction|appendix)\b",
-                        clean,
-                        re.I
-                    )
-                )
-            )
-
-            if looks_heading and clean.lower() not in tagged_heading_texts:
-                add(
-                    "VISUAL_HEADING_TAG_REVIEW",
-                    "Headings", "Review", pno,
-                    "Possible untagged heading",
-                    f"Text may visually function as a heading but was not matched to a tagged H1-H6 element: {clean[:180]}",
-                    "Check visual hierarchy and tag it as the appropriate heading level if it is a heading. Verify manually; text extraction cannot reliably identify visual styling.",
-                    "Heuristic review target"
-                )
-
     if tag_counts["L"] and not tag_counts["LI"]:
         add(
             "LIST_NO_LI", "Lists", "Review", None,
@@ -488,7 +365,7 @@ def inspect_pdf(pdf_bytes):
             "Structure check"
         )
 
-    # Page-structure association review.
+    # Page structure association heuristic.
     tagged_pages = {
         node["Page"] for node in nodes
         if node["Page"] is not None
@@ -501,8 +378,7 @@ def inspect_pdf(pdf_bytes):
             and structure_present
         ):
             add(
-                "PAGE_TAG_ASSOCIATION_REVIEW",
-                "Structure", "Review",
+                "PAGE_TAG_ASSOCIATION_REVIEW", "Structure", "Review",
                 row["Page"], "Page content",
                 "Extractable page text has no structure element confidently linked to this page.",
                 "Inspect page content and structure tree; this heuristic can miss valid indirect page associations.",
@@ -542,6 +418,8 @@ def compare_findings(before, after):
     if before_df.empty and after_df.empty:
         return pd.DataFrame(columns=["Status"] + FINDING_COLUMNS)
 
+    # Match by finding code, page, and element.
+    # Wording may change between PDF versions.
     def key(row):
         return (
             str(row.get("Code", "")),
@@ -584,485 +462,223 @@ def compare_findings(before, after):
 
 
 # ============================================================
-# ACCESSMATE UI
+# ACCESSMATE UI — MINIMAL
 # ============================================================
 
-st.title("♿ AccessMate")
-st.subheader("Your PDF Accessibility Companion")
-st.caption("Making every PDF accessible, one document at a time.")
-
-st.info(
-    "AccessMate provides automated structure checks and heuristic review targets. "
-    "It does not replace PAC/Acrobat validation or human screen-reader testing."
+st.markdown(
+    """
+    <style>
+      .block-container { max-width: 1450px; padding-top: 1.4rem; }
+      h1 { letter-spacing: -0.035em; margin-bottom: 0.1rem; }
+      div[data-testid="stMetric"] {
+        border: 1px solid rgba(128, 128, 128, 0.22);
+        border-radius: 12px;
+        padding: 12px 14px;
+      }
+      div[data-testid="stFileUploader"] {
+        border: 1px solid rgba(128, 128, 128, 0.22);
+        border-radius: 12px;
+        padding: 10px 12px;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True
 )
 
-with st.sidebar:
-    st.header("AccessMate workflow")
-    st.markdown(
-        "1. Upload original PDF (optional)\n"
-        "2. Upload remediated PDF\n"
-        "3. Review findings\n"
-        "4. Compare remediation\n"
-        "5. Complete tester checklist\n"
-        "6. Export handoff report"
+st.title("AccessMate")
+st.caption("PDF accessibility review")
+
+upload_left, upload_right = st.columns(2, gap="large")
+
+with upload_left:
+    original_pdf = st.file_uploader(
+        "Original PDF · optional",
+        type=["pdf"],
+        key="original_pdf"
     )
 
-original_pdf = st.file_uploader(
-    "Original PDF (before remediation) — optional",
-    type=["pdf"],
-    key="original_pdf"
-)
-
-remediated_pdf = st.file_uploader(
-    "Remediated PDF (ready for testing)",
-    type=["pdf"],
-    key="remediated_pdf"
-)
+with upload_right:
+    remediated_pdf = st.file_uploader(
+        "Remediated PDF",
+        type=["pdf"],
+        key="remediated_pdf"
+    )
 
 if not remediated_pdf:
-    st.warning("Upload the remediated PDF to begin.")
     st.stop()
 
-with st.spinner("Inspecting PDF structure..."):
+with st.spinner("Checking PDF..."):
     after = inspect_pdf(remediated_pdf.getvalue())
-
-    before = (
-        inspect_pdf(original_pdf.getvalue())
-        if original_pdf else None
-    )
+    before = inspect_pdf(original_pdf.getvalue()) if original_pdf else None
 
 if after.get("error"):
     st.error(f"Could not open PDF: {after['error']}")
     st.stop()
 
-findings = after["findings"]
+findings = after["findings"].copy()
+high_count = int((findings["Severity"] == "High").sum()) if not findings.empty else 0
+review_count = int((findings["Severity"] == "Review").sum()) if not findings.empty else 0
 
-high_count = (
-    int((findings["Severity"] == "High").sum())
-    if not findings.empty else 0
-)
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Pages", len(after["pages"]))
+m2.metric("High priority", high_count)
+m3.metric("Review targets", review_count)
+m4.metric("Tagged PDF", "Yes" if after["tagged"] else "No")
 
-review_count = (
-    int((findings["Severity"] == "Review").sum())
-    if not findings.empty else 0
-)
-
-# ============================================================
-# DOCUMENT INFORMATION
-# ============================================================
-
-st.header("1. Document information")
-
-col1, col2, col3, col4 = st.columns(4)
-
-col1.metric("Pages", len(after["pages"]))
-col2.metric("High-priority findings", high_count)
-col3.metric("Review targets", review_count)
-col4.metric(
-    "Structure tree",
-    "Present" if after["structure_present"] else "Missing"
-)
-
-st.write(
-    "**Tagged PDF:**",
-    "Yes" if after["tagged"] else "No"
-)
-
-st.write(
-    "**Document language:**",
-    after["metadata"].get("Language", "")
-)
-
-# ============================================================
-# FINDINGS
-# ============================================================
-
-st.header("2. Accessibility findings")
+st.divider()
+st.subheader("Findings")
 
 if findings.empty:
-    st.success("No findings were generated by the current rules.")
-    st.warning(
-        "This is not an accessibility pass. "
-        "Complete the screen-reader checklist."
-    )
-
+    st.success("No findings from these checks.")
+    st.caption("This is not an accessibility pass; complete assistive-technology testing.")
 else:
-    areas = sorted(
-        findings["Area"].dropna().unique().tolist()
-    )
-
-    selected_areas = st.multiselect(
-        "Filter by accessibility area",
-        areas,
-        default=areas
-    )
-
-    selected_severity = st.multiselect(
-        "Filter by priority",
-        ["High", "Review"],
-        default=["High", "Review"]
-    )
+    filter_col1, filter_col2 = st.columns([2, 1])
+    all_areas = sorted(findings["Area"].dropna().unique().tolist())
+    with filter_col1:
+        selected_areas = st.multiselect(
+            "Area",
+            all_areas,
+            default=all_areas,
+            key="finding_areas"
+        )
+    with filter_col2:
+        selected_severity = st.multiselect(
+            "Priority",
+            ["High", "Review"],
+            default=["High", "Review"],
+            key="finding_priority"
+        )
 
     filtered = findings[
         findings["Area"].isin(selected_areas)
         & findings["Severity"].isin(selected_severity)
     ].copy()
 
-    # Page is always text to avoid Arrow conversion errors.
-    filtered["Page"] = filtered["Page"].astype(str)
-
-    st.caption(f"Showing {len(filtered)} of {len(findings)} findings")
-
+    st.caption(f"{len(filtered)} findings")
+    display_columns = [
+        "Severity", "Page", "Area", "Element", "Finding",
+        "Suggested action", "Confidence"
+    ]
     st.dataframe(
-        filtered,
-        width="stretch",
-        hide_index=True
+        filtered[display_columns],
+        use_container_width=True,
+        hide_index=True,
+        height=460
     )
 
     st.download_button(
         "Download findings CSV",
         filtered.to_csv(index=False).encode("utf-8-sig"),
         "accessmate_findings.csv",
-        "text/csv"
+        "text/csv",
+        type="primary"
     )
 
-
-with st.expander("Structure tag counts"):
-    st.dataframe(
-        after["tags"],
-        width="stretch",
-        hide_index=True
+# Compact document details
+with st.expander("Document details"):
+    tab_tags, tab_headings, tab_pages, tab_metadata = st.tabs(
+        ["Tags", "Headings", "Pages", "Metadata"]
     )
-
-
-with st.expander("Heading tag sequence"):
-    st.dataframe(
-        after["headings"],
-        width="stretch",
-        hide_index=True
-    )
-
-
-with st.expander("Page type and OCR review"):
-    st.dataframe(
-        after["pages"],
-        width="stretch",
-        hide_index=True
-    )
-
+    with tab_tags:
+        st.dataframe(after["tags"], use_container_width=True, hide_index=True)
+    with tab_headings:
+        st.dataframe(after["headings"], use_container_width=True, hide_index=True)
+    with tab_pages:
+        st.dataframe(after["pages"], use_container_width=True, hide_index=True)
+    with tab_metadata:
+        meta_df = pd.DataFrame(
+            [{"Property": key, "Value": value} for key, value in after["metadata"].items()]
+        )
+        st.dataframe(meta_df, use_container_width=True, hide_index=True)
     st.caption(
-        "Image coverage is an estimate. "
-        "Confirm scan/OCR decisions visually."
+        f"Structure tree: {'Present' if after['structure_present'] else 'Missing'}"
+        f" · Language: {after['metadata'].get('Language') or 'Not set'}"
     )
 
-
-with st.expander("Document metadata"):
-    st.json(after["metadata"])
-
-
-# ============================================================
-# REMEDIATION COMPARISON
-# ============================================================
-
-st.header("3. Remediation verification")
-
-comparison = pd.DataFrame()
-
+# Before / after screening
 if before:
-    if before.get("error"):
-        st.error(f"Could not open original PDF: {before['error']}")
+    st.divider()
+    st.subheader("Before / after")
+    comparison = compare_findings(before, after)
+    if comparison.empty:
+        st.caption("No findings were generated in either version by these checks.")
     else:
-        comparison = compare_findings(before, after)
-
-        st.caption(
-            "Before/after matching uses finding code, page, and element. "
-            "This is a screening comparison, not proof of correct remediation."
+        status_counts = comparison["Status"].value_counts()
+        c1, c2, c3 = st.columns(3)
+        c1.metric("No longer detected", int(status_counts.get("No longer detected", 0)))
+        c2.metric("Still detected", int(status_counts.get("Still detected", 0)))
+        c3.metric("New findings", int(status_counts.get("New in remediated PDF", 0)))
+        st.dataframe(comparison, use_container_width=True, hide_index=True, height=320)
+        st.download_button(
+            "Download comparison CSV",
+            comparison.to_csv(index=False).encode("utf-8-sig"),
+            "accessmate_comparison.csv",
+            "text/csv"
         )
 
-        if comparison.empty:
-            st.success(
-                "No findings were generated by these rules in either PDF. "
-                "Human testing is still required."
-            )
-
-        else:
-            counts = comparison["Status"].value_counts()
-
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-                "No longer detected",
-                int(counts.get("No longer detected", 0))
-            )
-
-            c2.metric(
-                "Still detected",
-                int(counts.get("Still detected", 0))
-            )
-
-            c3.metric(
-                "New findings",
-                int(counts.get("New in remediated PDF", 0))
-            )
-
-            st.dataframe(
-                comparison,
-                width="stretch",
-                hide_index=True
-            )
-
-            st.download_button(
-                "Download remediation comparison CSV",
-                comparison.to_csv(index=False).encode("utf-8-sig"),
-                "accessmate_comparison.csv",
-                "text/csv"
-            )
-
-else:
-    st.warning(
-        "Upload the original PDF too to compare before and after remediation."
-    )
-
-
-# ============================================================
-# SCREEN-READER TESTER CHECKLIST
-# ============================================================
-
-st.header("4. Screen-reader tester checklist")
-
+# Screen-reader tester checklist
 checklist = [
-    (
-        "Document title and language",
-        "Confirm the title and language are announced correctly."
-    ),
-    (
-        "Heading navigation",
-        "Navigate by headings; verify wording, levels, hierarchy, and order."
-    ),
-    (
-        "Reading order",
-        "Read linearly; check columns, sidebars, captions, and footnotes."
-    ),
-    (
-        "Tables",
-        "Use table navigation; verify row/column headers are announced correctly."
-    ),
-    (
-        "Lists",
-        "Check list boundaries, bullets, numbering, and nested levels."
-    ),
-    (
-        "Images",
-        "Confirm meaningful images have useful alt text and decorative images are skipped."
-    ),
-    (
-        "Links",
-        "Check whether link purpose is clear out of context."
-    ),
-    (
-        "Forms",
-        "If present, test labels, instructions, required states, and error messages."
-    ),
-    (
-        "Page transitions",
-        "Check page changes, page labels, and repeated headers/footers."
-    ),
-    (
-        "Content completeness",
-        "Confirm meaningful visible content is available and not duplicated."
-    )
+    "Document title and language",
+    "Heading navigation",
+    "Reading order",
+    "Tables and header announcements",
+    "Lists and nesting",
+    "Images and alternative text",
+    "Link purpose",
+    "Forms and labels",
+    "Page transitions and repeated content",
+    "Content completeness"
 ]
-
-result_options = [
-    "Not tested",
-    "Pass",
-    "Fail",
-    "Needs review",
-    "Not applicable"
-]
+result_options = ["Not tested", "Pass", "Fail", "Needs review", "Not applicable"]
 
 if "am_results" not in st.session_state:
     st.session_state.am_results = {}
-
 if "am_notes" not in st.session_state:
     st.session_state.am_notes = {}
 
-with st.expander("Record tester results", expanded=True):
-    for i, (name, instruction) in enumerate(checklist):
-        st.markdown(f"**{name}**")
-        st.caption(instruction)
-
-        left, right = st.columns([1, 2])
-
-        current = st.session_state.am_results.get(
-            name, "Not tested"
-        )
-
-        with left:
+with st.expander("Screen-reader test checklist"):
+    checklist_rows = []
+    for i, item in enumerate(checklist):
+        col_result, col_note = st.columns([1, 2])
+        with col_result:
+            current = st.session_state.am_results.get(item, "Not tested")
             result = st.selectbox(
-                "Result",
+                item,
                 result_options,
                 index=result_options.index(current),
                 key=f"am_result_{i}"
             )
-
-            st.session_state.am_results[name] = result
-
-        with right:
+            st.session_state.am_results[item] = result
+        with col_note:
             note = st.text_input(
-                "Tester notes",
-                value=st.session_state.am_notes.get(name, ""),
+                "Note",
+                value=st.session_state.am_notes.get(item, ""),
                 key=f"am_note_{i}",
-                placeholder="Page number / issue observed"
+                placeholder="Page or issue"
             )
+            st.session_state.am_notes[item] = note
+        checklist_rows.append({"Test": item, "Result": result, "Note": note})
 
-            st.session_state.am_notes[name] = note
+    tester, sr = st.columns(2)
+    with tester:
+        tester_name = st.text_input("Tester", key="am_tester")
+    with sr:
+        screen_reader = st.selectbox(
+            "Screen reader",
+            ["Not specified", "NVDA", "JAWS", "VoiceOver", "Narrator", "Other"],
+            key="am_sr"
+        )
+    test_date = st.date_input("Test date", value=date.today(), key="am_date")
 
-    st.text_input(
-        "Tester name or initials",
-        key="am_tester"
-    )
-
-    st.selectbox(
-        "Screen reader used",
-        [
-            "Not specified",
-            "NVDA",
-            "JAWS",
-            "VoiceOver",
-            "Narrator",
-            "Other"
-        ],
-        key="am_sr"
-    )
-
-    st.date_input(
-        "Test date",
-        value=date.today(),
-        key="am_date"
-    )
-
-
-# ============================================================
-# SCREEN-READER TEST TARGETS
-# ============================================================
-
-st.header("5. Screen-reader test targets")
-
-if findings.empty:
-    st.write(
-        "No automated targets were generated. "
-        "Complete the full checklist and manually sample document content."
-    )
-
-else:
-    st.dataframe(
-        findings[
-            [
-                "Area", "Severity", "Page", "Element",
-                "Finding", "Suggested action"
-            ]
-        ],
-        width="stretch",
-        hide_index=True
-    )
-
-
-# ============================================================
-# EXPORT HANDOFF REPORT
-# ============================================================
-
-st.header("6. Export handoff report")
-
-report = {
-    "Tool": "AccessMate",
-    "Generated": datetime.now().isoformat(timespec="seconds"),
-    "Original PDF": original_pdf.name if original_pdf else None,
-    "Remediated PDF": remediated_pdf.name,
-    "Findings": findings.fillna("").to_dict(orient="records"),
-    "Comparison": (
-        comparison.fillna("").to_dict(orient="records")
-        if not comparison.empty else []
-    ),
-    "Screen-reader testing": {
-        "Tester": st.session_state.get("am_tester", ""),
-        "Screen reader": st.session_state.get(
-            "am_sr", "Not specified"
-        ),
-        "Test date": str(
-            st.session_state.get("am_date", date.today())
-        ),
-        "Results": st.session_state.am_results,
-        "Notes": st.session_state.am_notes
-    },
-    "Limitations": [
-        "Automated and heuristic findings can have false positives or miss issues.",
-        "Reading order, table header associations, heading appearance, link purpose, repeated headers/footers, and alt-text quality require human review.",
-        "AccessMate does not certify PDF/UA or WCAG conformance.",
-        "Final screen-reader testing is required."
-    ]
-}
-
-json_report = json.dumps(
-    report,
-    ensure_ascii=False,
-    indent=2,
-    default=str
-)
-
-summary = [
-    "ACCESSMATE — SCREEN-READER HANDOFF REPORT",
-    f"Generated: {report['Generated']}",
-    f"Original PDF: {report['Original PDF'] or 'Not supplied'}",
-    f"Remediated PDF: {report['Remediated PDF']}",
-    "",
-    f"High-priority findings: {high_count}",
-    f"Review targets: {review_count}",
-    "",
-    "SCREEN-READER TEST RESULTS"
-]
-
-for name, _ in checklist:
-    line = (
-        f"- {name}: "
-        f"{st.session_state.am_results.get(name, 'Not tested')}"
-    )
-
-    note = st.session_state.am_notes.get(name, "")
-
-    if note:
-        line += f" | Notes: {note}"
-
-    summary.append(line)
-
-summary += ["", "LIMITATIONS"]
-
-summary += [
-    f"- {limitation}"
-    for limitation in report["Limitations"]
-]
-
-col1, col2 = st.columns(2)
-
-with col1:
+    checklist_df = pd.DataFrame(checklist_rows)
+    checklist_df["Tester"] = tester_name
+    checklist_df["Screen reader"] = screen_reader
+    checklist_df["Test date"] = str(test_date)
     st.download_button(
-        "Download complete JSON report",
-        json_report.encode("utf-8"),
-        "accessmate_handoff_report.json",
-        "application/json",
-        width="stretch"
+        "Download checklist CSV",
+        checklist_df.to_csv(index=False).encode("utf-8-sig"),
+        "accessmate_tester_checklist.csv",
+        "text/csv"
     )
 
-with col2:
-    st.download_button(
-        "Download tester summary TXT",
-        "\n".join(summary).encode("utf-8"),
-        "accessmate_screenreader_handoff.txt",
-        "text/plain",
-        width="stretch"
-    )
-
-st.caption(
-    "AccessMate is a PDF accessibility pre-screening and test-preparation aid. "
-    "Use PAC/Acrobat and assistive technology for final validation."
-)
+st.caption("Automated and heuristic findings need human verification. Final screen-reader testing is required.")
