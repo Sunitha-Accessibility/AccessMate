@@ -20,10 +20,17 @@ or manual review.
 -   Highlight areas where reading order or document structure may need
     review.
 -   Export findings as a CSV report for follow-up.
+-   Check extracted English text for possible spelling errors and show the
+    suspected word, suggested corrections, and page where available.
+-   Compare heading information before and after remediation, including
+    headings that may be missing or newly detected.
+-   Compare findings between the original and remediated PDFs to help
+    identify resolved, remaining, and newly detected review targets.
 
 Some checks are heuristic review targets, not confirmed accessibility
-failures. A finding should be checked in the source PDF and with
-appropriate assistive technology.
+failures. Spelling suggestions may include proper names, technical terms,
+or words that are correct in context. A finding should be checked in the
+source PDF and with appropriate assistive technology.
 
 ## Technology
 
@@ -32,6 +39,7 @@ appropriate assistive technology.
 -   PyMuPDF
 -   pikepdf
 -   pandas
+-   pyspellchecker
 
 ## Run locally on Windows
 
@@ -87,6 +95,7 @@ streamlit
 pymupdf
 pikepdf
 pandas
+pyspellchecker
 ```
 
 ## Deploy on Streamlit Community Cloud
