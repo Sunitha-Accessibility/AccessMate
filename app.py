@@ -3,682 +3,1390 @@ import pymupdf
 import pikepdf
 import pandas as pd
 import io
-import json
 import re
+import json
+from datetime import datetime
 from collections import Counter
-from datetime import date, datetime
 
-st.set_page_config(page_title="AccessMate", page_icon="♿", layout="wide")
-
-FINDING_COLUMNS = [
-    "Code", "Area", "Severity", "Page", "Element",
-    "Finding", "Suggested action", "Confidence"
-]
+try:
+    from spellchecker import SpellChecker
+except ImportError:
+    SpellChecker = None
 
 
-def safe_str(value):
-    if value is None:
-        return ""
-    try:
-        return str(value).strip()
-    except Exception:
-        return ""
+st.set_page_config(
+    page_title="AccessMate",
+    page_icon="♿",
+    layout="wide"
+)
 
 
-def obj_key(obj):
-    try:
-        gen = obj.objgen
-        if gen and gen != (0, 0):
-            return f"{gen[0]}:{gen[1]}"
-    except Exception:
-        pass
-    return str(id(obj))
+# ============================================================
+# PDF HELPERS
+# ============================================================
 
-
-def get(obj, key, default=None):
+def safe_get(obj, key, default=None):
     try:
         return obj.get(key, default)
     except Exception:
         return default
 
 
-def tag_name(value):
-    return safe_str(value).lstrip("/")
+def obj_key(obj):
+    try:
+        og = obj.objgen
+        if og and og != (0, 0):
+            return f"{og[0]}:{og[1]}"
+    except Exception:
+        pass
+    return str(id(obj))
 
 
-def is_array(obj):
-    return isinstance(obj, pikepdf.Array)
+def pdf_string(value):
+    if value is None:
+        return ""
+    try:
+        return str(value)
+    except Exception:
+        return ""
 
 
-def is_dict(obj):
-    return isinstance(obj, pikepdf.Dictionary)
+def page_number_from_ref(pg, page_lookup):
+    if pg is None:
+        return None
+    return page_lookup.get(obj_key(pg))
 
 
-def inspect_pdf(pdf_bytes):
+def add_finding(
+    findings,
+    code,
+    area,
+    severity,
+    page,
+    element,
+    finding,
+    action,
+    confidence="Automated / heuristic"
+):
+    findings.append({
+        "Code": code,
+        "Area": area,
+        "Severity": severity,
+        "Page": page if page is not None else "Document",
+        "Element": element,
+        "Finding": finding,
+        "Suggested action": action,
+        "Confidence": confidence
+    })
+
+
+# ============================================================
+# PDF INSPECTION
+# ============================================================
+
+def inspect_pdf(data, filename="PDF"):
+
     findings = []
-    tag_counts = Counter()
-    headings = []
     page_rows = []
-    page_text = {}
-
-    def add(
-        code, area, severity, page, element,
-        finding, action, confidence="Automated check"
-    ):
-        findings.append({
-            "Code": code,
-            "Area": area,
-            "Severity": severity,
-            "Page": str(page) if page is not None else "Document",
-            "Element": element,
-            "Finding": finding,
-            "Suggested action": action,
-            "Confidence": confidence
-        })
+    headings = []
+    tag_counts = Counter()
+    metadata = {}
 
     try:
-        pdf = pikepdf.open(io.BytesIO(pdf_bytes))
-        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    except Exception as exc:
-        return {"error": str(exc)}
+        doc = pymupdf.open(stream=data, filetype="pdf")
+        qpdf = pikepdf.open(io.BytesIO(data))
+    except Exception as error:
+        return {"error": str(error)}
 
-    root = pdf.Root
-    info = pdf.docinfo
+    root = qpdf.Root
+    info = qpdf.docinfo
 
     metadata = {
-        "Title": safe_str(get(info, "/Title")),
-        "Author": safe_str(get(info, "/Author")),
-        "Subject": safe_str(get(info, "/Subject")),
-        "Language": safe_str(get(root, "/Lang")),
+        "Title": pdf_string(safe_get(info, "/Title")),
+        "Author": pdf_string(safe_get(info, "/Author")),
+        "Subject": pdf_string(safe_get(info, "/Subject")),
+        "Language": pdf_string(safe_get(root, "/Lang")),
     }
 
-    marked = bool(get(get(root, "/MarkInfo"), "/Marked", False))
-    struct_root = get(root, "/StructTreeRoot")
-    structure_present = struct_root is not None
-
-    if not metadata["Title"]:
-        add(
-            "META_TITLE", "Metadata", "High", None,
+    # Metadata checks
+    if not metadata["Title"].strip():
+        add_finding(
+            findings,
+            "META_TITLE",
+            "Metadata",
+            "High",
+            None,
             "Document title",
-            "Document title metadata is blank or missing.",
-            "Set a meaningful title in the PDF document properties."
+            "PDF document title is missing.",
+            "Add a meaningful document title in PDF properties."
         )
 
-    if not metadata["Language"]:
-        add(
-            "META_LANGUAGE", "Metadata", "High", None,
+    if not metadata["Language"].strip():
+        add_finding(
+            findings,
+            "META_LANG",
+            "Metadata",
+            "High",
+            None,
             "Document language",
-            "Document language (/Lang) is blank or missing.",
-            "Set the primary language of the document."
+            "PDF language is missing.",
+            "Set the document's primary language."
         )
+
+    marked_info = safe_get(root, "/MarkInfo")
+    marked = bool(safe_get(marked_info, "/Marked", False))
 
     if not marked:
-        add(
-            "PDF_NOT_MARKED", "Structure", "High", None,
-            "Marked PDF",
-            "The PDF catalog does not indicate that the document is tagged.",
-            "Create or repair the logical structure tree."
+        add_finding(
+            findings,
+            "PDF_NOT_MARKED",
+            "Structure",
+            "High",
+            None,
+            "Tagged PDF",
+            "PDF does not indicate that it is marked/tagged.",
+            "Create or repair the PDF tag structure."
         )
 
-    if not structure_present:
-        add(
-            "NO_STRUCTURE_TREE", "Structure", "High", None,
+    struct_root = safe_get(root, "/StructTreeRoot")
+
+    if struct_root is None:
+        add_finding(
+            findings,
+            "NO_STRUCTURE_TREE",
+            "Structure",
+            "High",
+            None,
             "Structure tree",
-            "The PDF structure tree is missing.",
-            "Create a logical structure tree before assistive-technology testing."
+            "PDF structure tree is missing.",
+            "Add a logical structure tree to the PDF."
         )
 
-    # Map PDF page object IDs to page numbers.
+    # Page object lookup
     page_lookup = {}
 
     try:
-        for pno, page in enumerate(pdf.pages, 1):
-            page_lookup[obj_key(page.obj)] = pno
+        for page_no, page in enumerate(qpdf.pages, start=1):
+            page_lookup[obj_key(page.obj)] = page_no
     except Exception:
         pass
 
-    # Page text and image review.
-    for pno, page in enumerate(doc, 1):
+    # Page-by-page analysis
+    for page_no, page in enumerate(doc, start=1):
+
         text = page.get_text("text") or ""
-        page_text[pno] = text
-        words = len(re.findall(r"\S+", text))
+        word_count = len(re.findall(r"\S+", text))
 
-        image_area = 0
         images = page.get_images(full=True)
+        image_area = 0
 
-        for image in images:
+        for image_info in images:
             try:
-                for rect in page.get_image_rects(image[0]):
+                xref = image_info[0]
+                for rect in page.get_image_rects(xref):
                     image_area += max(0, rect.width) * max(0, rect.height)
             except Exception:
-                continue
+                pass
 
         page_area = max(1, page.rect.width * page.rect.height)
-        coverage = min(1.0, image_area / page_area)
+        image_coverage = min(1, image_area / page_area)
 
-        if words < 5 and coverage >= 0.70:
-            page_type = "Likely scanned/image page"
-            add(
-                "OCR_REVIEW", "OCR", "Review", pno,
+        if word_count < 5 and image_coverage > 0.70:
+            page_type = "Likely scanned page"
+
+            add_finding(
+                findings,
+                "PAGE_SCAN",
+                "OCR",
+                "Review",
+                page_no,
                 "Page content",
-                f"Only {words} extractable words; image coverage estimate is {coverage:.0%}.",
-                "Check whether OCR is needed; verify OCR text, reading order, and language.",
+                "Page has very little extractable text and high image coverage.",
+                "Check whether OCR is needed and verify OCR reading order.",
                 "Heuristic"
             )
 
-        elif words < 5:
-            page_type = "Very little extractable text"
-            add(
-                "LOW_TEXT_REVIEW", "PDF content", "Review", pno,
+        elif word_count < 5:
+            page_type = "Very little text"
+
+            add_finding(
+                findings,
+                "PAGE_LOW_TEXT",
+                "Content",
+                "Review",
+                page_no,
                 "Page content",
-                f"Only {words} extractable words were found.",
-                "Check whether the page is blank, image-only, or has extraction problems.",
+                "Very little extractable text was found on this page.",
+                "Check whether the page is blank, image-only, or text extraction failed.",
                 "Heuristic"
             )
 
         else:
             page_type = "Selectable text"
 
+        # Table detection
+        try:
+            table_count = len(page.find_tables().tables)
+        except Exception:
+            table_count = 0
+
+        if table_count:
+            add_finding(
+                findings,
+                "TABLE_REVIEW",
+                "Tables",
+                "Review",
+                page_no,
+                "Table",
+                f"Approximately {table_count} table(s) detected on this page.",
+                "Check table tags, header cells, and header associations.",
+                "Heuristic"
+            )
+
         page_rows.append({
-            "Page": pno,
-            "Extractable words": words,
+            "Page": page_no,
+            "Extractable words": word_count,
             "Images": len(images),
-            "Image coverage estimate": f"{coverage:.0%}",
+            "Image coverage": f"{image_coverage:.0%}",
+            "Tables detected": table_count,
             "Page type": page_type
         })
 
-    nodes = []
-    seen = set()
+        # Reading order always needs human verification
+        add_finding(
+            findings,
+            "READING_ORDER_REVIEW",
+            "Reading order",
+            "Review",
+            page_no,
+            "Page reading order",
+            "Reading order cannot be fully confirmed automatically.",
+            "Read the page with a screen reader and verify the order.",
+            "Human review"
+        )
 
-    def descendants(node, level=0):
-        if node is None or level > 60:
-            return
+    # ========================================================
+    # STRUCTURE TREE CHECKS
+    # ========================================================
 
-        if is_array(node):
+    tagged_pages = set()
+    structure_headings = []
+
+    def descendant_pages(node, depth=0, visited=None):
+
+        if node is None or depth > 80:
+            return set()
+
+        if visited is None:
+            visited = set()
+
+        if isinstance(node, pikepdf.Array):
+            result = set()
             for child in node:
-                yield from descendants(child, level + 1)
+                result.update(
+                    descendant_pages(child, depth + 1, visited)
+                )
+            return result
 
-        elif is_dict(node):
-            yield node
-            yield from descendants(get(node, "/K"), level + 1)
+        if not isinstance(node, pikepdf.Dictionary):
+            return set()
 
-    def walk(node, inherited_page=None, parent_tag="", depth=0):
+        key = obj_key(node)
+
+        if key in visited:
+            return set()
+
+        visited.add(key)
+
+        result = set()
+
+        pg = safe_get(node, "/Pg")
+
+        if pg is not None:
+            page_no = page_number_from_ref(pg, page_lookup)
+            if page_no:
+                result.add(page_no)
+
+        kids = safe_get(node, "/K")
+
+        if kids is not None:
+            result.update(
+                descendant_pages(kids, depth + 1, visited)
+            )
+
+        return result
+
+    visited_nodes = set()
+
+    def walk_structure(node, inherited_page=None, depth=0):
+
         if node is None or depth > 100:
             return
 
-        if is_array(node):
+        if isinstance(node, pikepdf.Array):
             for child in node:
-                walk(child, inherited_page, parent_tag, depth + 1)
+                walk_structure(child, inherited_page, depth + 1)
             return
 
-        if not is_dict(node):
+        if not isinstance(node, pikepdf.Dictionary):
             return
 
         key = obj_key(node)
 
-        if key in seen:
+        if key in visited_nodes:
             return
 
-        seen.add(key)
+        visited_nodes.add(key)
 
-        role_obj = get(node, "/S")
-        role = tag_name(role_obj) if role_obj is not None else ""
+        role_obj = safe_get(node, "/S")
+        role = pdf_string(role_obj).lstrip("/") if role_obj else ""
 
-        page_obj = get(node, "/Pg")
+        pg = safe_get(node, "/Pg")
+        page_no = page_number_from_ref(pg, page_lookup) or inherited_page
 
-        if page_obj is not None:
-            pno = page_lookup.get(obj_key(page_obj), inherited_page)
-        else:
-            pno = inherited_page
+        kids = safe_get(node, "/K")
 
-        kids = get(node, "/K")
-        alt = safe_str(get(node, "/Alt"))
-        actual = safe_str(get(node, "/ActualText"))
+        if page_no is None and kids is not None:
+            pages = descendant_pages(kids)
+
+            if len(pages) == 1:
+                page_no = next(iter(pages))
 
         if role:
             tag_counts[role] += 1
 
-            nodes.append({
-                "Tag": role,
-                "Page": pno,
-                "Parent tag": parent_tag,
-                "Depth": depth,
-                "Alt text": alt,
-                "ActualText": actual,
-                "Object key": key
-            })
+            if page_no:
+                tagged_pages.add(page_no)
 
             if re.fullmatch(r"H[1-6]", role):
-                headings.append({
-                    "Heading tag": role,
-                    "Level": int(role[1]),
-                    "Page": pno if pno else "Unknown",
-                    "Text": actual or "Not exposed in structure tree"
+                structure_headings.append({
+                    "Page": page_no if page_no else "Document",
+                    "Tag": role,
+                    "Heading level": int(role[1]),
+                    "Heading text": pdf_string(
+                        safe_get(node, "/ActualText")
+                    ) or "(Text not resolved)"
                 })
 
-            # Figure alternate text check.
-            if role == "Figure" and not alt:
-                add(
-                    "FIGURE_ALT_MISSING", "Images", "Review", pno,
-                    "Figure",
-                    "Figure structure element has no /Alt text.",
-                    "Add meaningful alternative text, or confirm that the image is decorative and artifacted.",
-                    "Structure check; meaning needs human review"
-                )
+            if role == "Figure":
+                alt = pdf_string(safe_get(node, "/Alt"))
 
-            # List item structure review.
-            if role == "LI":
-                child_roles = [
-                    tag_name(get(x, "/S"))
-                    for x in descendants(kids)
-                    if get(x, "/S") is not None
-                ]
-
-                if "LBody" not in child_roles:
-                    add(
-                        "LI_LBODY_REVIEW", "Lists", "Review", pno,
-                        "LI",
-                        "List item does not appear to contain an LBody child.",
-                        "Check list item label/body structure and nested list semantics.",
-                        "Heuristic"
+                if not alt.strip():
+                    add_finding(
+                        findings,
+                        "FIGURE_ALT",
+                        "Images",
+                        "High",
+                        page_no,
+                        "Figure",
+                        "Figure has no alternative text.",
+                        "Add meaningful alt text or mark it as decorative."
                     )
 
-            # Table structure review.
             if role == "Table":
-                table_roles = [
-                    tag_name(get(x, "/S"))
-                    for x in descendants(kids)
-                    if get(x, "/S") is not None
-                ]
+                table_pages = descendant_pages(node)
 
-                if "TR" not in table_roles:
-                    add(
-                        "TABLE_NO_TR", "Tables", "Review", pno,
-                        "Table",
-                        "Table structure does not expose a TR row element.",
-                        "Review the table structure and row/cell hierarchy.",
-                        "Structure check"
-                    )
+                if page_no is None and len(table_pages) == 1:
+                    page_no = next(iter(table_pages))
+
+                table_roles = []
+
+                def collect_table_roles(table_node, level=0):
+                    if table_node is None or level > 50:
+                        return
+
+                    if isinstance(table_node, pikepdf.Array):
+                        for child in table_node:
+                            collect_table_roles(child, level + 1)
+
+                    elif isinstance(table_node, pikepdf.Dictionary):
+                        child_role = safe_get(table_node, "/S")
+
+                        if child_role is not None:
+                            table_roles.append(
+                                pdf_string(child_role).lstrip("/")
+                            )
+
+                        child_kids = safe_get(table_node, "/K")
+
+                        if child_kids is not None:
+                            collect_table_roles(child_kids, level + 1)
+
+                if kids is not None:
+                    collect_table_roles(kids)
 
                 if "TH" not in table_roles:
-                    add(
-                        "TABLE_NO_TH_REVIEW", "Tables", "Review", pno,
+                    add_finding(
+                        findings,
+                        "TABLE_NO_TH",
+                        "Tables",
+                        "High",
+                        page_no,
                         "Table",
-                        "No TH header cells were found in this Table structure.",
-                        "Check visually whether the table has headers; if so, tag header cells as TH and associate them correctly.",
-                        "Heuristic; some tables may have no headers"
+                        "Table structure contains no TH header cells.",
+                        "Identify table header cells and mark them as TH."
                     )
 
-                else:
-                    for cell in descendants(kids):
-                        if tag_name(get(cell, "/S")) != "TH":
-                            continue
-
-                        attrs = get(cell, "/A")
-                        scope_found = False
-                        headers_found = False
-
-                        for attr in descendants(attrs):
-                            if get(attr, "/Scope") is not None:
-                                scope_found = True
-                            if get(attr, "/Headers") is not None:
-                                headers_found = True
-
-                        if not scope_found and not headers_found:
-                            add(
-                                "TABLE_HEADER_ASSOCIATION_REVIEW",
-                                "Tables", "Review", pno,
-                                "TH header cell",
-                                "Header association attributes were not found on a TH cell; association may still be implicit.",
-                                "Verify that data cells announce the correct row/column headers using table navigation.",
-                                "Human review"
-                            )
-                            break
+                add_finding(
+                    findings,
+                    "TABLE_HEADER_REVIEW",
+                    "Tables",
+                    "Review",
+                    page_no,
+                    "Table",
+                    "Table header-to-data associations need verification.",
+                    "Test table navigation with a screen reader.",
+                    "Human review"
+                )
 
         if kids is not None:
-            walk(kids, pno, role or parent_tag, depth + 1)
+            walk_structure(kids, page_no, depth + 1)
 
     if struct_root is not None:
-        walk(get(struct_root, "/K"))
+        walk_structure(safe_get(struct_root, "/K"))
 
-    # Heading level sequence heuristic.
-    previous = None
-
-    for heading in headings:
-        if previous and heading["Level"] > previous["Level"] + 1:
-            add(
-                "HEADING_LEVEL_SKIP", "Headings", "Review",
-                heading["Page"], heading["Heading tag"],
-                f"Possible heading-level jump: {previous['Heading tag']} followed by {heading['Heading tag']}.",
-                "Review the hierarchy in context; a level jump may or may not be incorrect.",
-                "Heuristic"
-            )
-
-        previous = heading
-
-    if tag_counts["L"] and not tag_counts["LI"]:
-        add(
-            "LIST_NO_LI", "Lists", "Review", None,
-            "List",
-            "L tag exists but no LI tags were found.",
-            "Check list structure: L > LI with appropriate Lbl/LBody children.",
-            "Structure check"
-        )
-
-    # Page structure association heuristic.
-    tagged_pages = {
-        node["Page"] for node in nodes
-        if node["Page"] is not None
-    }
-
+    # Content not confidently associated with tags
     for row in page_rows:
+        page_no = row["Page"]
+
         if (
             row["Extractable words"] >= 5
-            and row["Page"] not in tagged_pages
-            and structure_present
+            and page_no not in tagged_pages
+            and struct_root is not None
         ):
-            add(
-                "PAGE_TAG_ASSOCIATION_REVIEW", "Structure", "Review",
-                row["Page"], "Page content",
-                "Extractable page text has no structure element confidently linked to this page.",
-                "Inspect page content and structure tree; this heuristic can miss valid indirect page associations.",
+            add_finding(
+                findings,
+                "PAGE_TAG_REVIEW",
+                "Structure",
+                "Review",
+                page_no,
+                "Page text",
+                "Page text was not confidently associated with structure tags.",
+                "Check whether meaningful content on this page is tagged.",
                 "Heuristic"
             )
 
-        add(
-            "READING_ORDER_REVIEW", "Reading order", "Review",
-            row["Page"], "Page reading order",
-            "Reading order cannot be proven from text extraction alone.",
-            "Visually inspect columns, sidebars, captions, footnotes, and test linear reading with a screen reader.",
-            "Human review"
-        )
-
-    pdf.close()
     doc.close()
+    qpdf.close()
 
     return {
-        "findings": pd.DataFrame(findings, columns=FINDING_COLUMNS),
+        "findings": pd.DataFrame(findings),
+        "pages": pd.DataFrame(page_rows),
         "tags": pd.DataFrame([
             {"Tag": tag, "Count": count}
             for tag, count in sorted(tag_counts.items())
         ]),
-        "pages": pd.DataFrame(page_rows),
-        "metadata": metadata,
-        "headings": pd.DataFrame(headings),
-        "tagged": marked,
-        "structure_present": structure_present,
-        "page_text": page_text
+        "headings": pd.DataFrame(structure_headings),
+        "metadata": metadata
     }
 
 
-def compare_findings(before, after):
-    before_df = before["findings"].copy()
-    after_df = after["findings"].copy()
+# ============================================================
+# VISUAL HEADING DETECTION
+# ============================================================
 
-    if before_df.empty and after_df.empty:
-        return pd.DataFrame(columns=["Status"] + FINDING_COLUMNS)
+def extract_heading_candidates(data):
 
-    # Match by finding code, page, and element.
-    # Wording may change between PDF versions.
-    def key(row):
-        return (
-            str(row.get("Code", "")),
-            str(row.get("Page", "")),
-            str(row.get("Element", ""))
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    rows = []
+
+    for page_no, page in enumerate(doc, start=1):
+
+        page_dict = page.get_text("dict")
+        text_sizes = []
+
+        lines = []
+
+        for block in page_dict.get("blocks", []):
+
+            if block.get("type") != 0:
+                continue
+
+            for line in block.get("lines", []):
+
+                spans = line.get("spans", [])
+
+                text = "".join(
+                    span.get("text", "")
+                    for span in spans
+                ).strip()
+
+                if not text:
+                    continue
+
+                sizes = [
+                    float(span.get("size", 0) or 0)
+                    for span in spans
+                ]
+
+                font_names = " ".join(
+                    span.get("font", "")
+                    for span in spans
+                ).lower()
+
+                flags = [
+                    int(span.get("flags", 0) or 0)
+                    for span in spans
+                ]
+
+                size = max(sizes) if sizes else 0
+
+                bold = (
+                    "bold" in font_names
+                    or any((flag & 16) != 0 for flag in flags)
+                )
+
+                text_sizes.extend(sizes)
+
+                lines.append({
+                    "text": re.sub(r"\s+", " ", text),
+                    "size": size,
+                    "bold": bold
+                })
+
+        sorted_sizes = sorted(
+            size for size in text_sizes if size > 0
         )
 
-    before_keys = {
-        key(row) for _, row in before_df.iterrows()
-    }
-
-    after_keys = {
-        key(row) for _, row in after_df.iterrows()
-    }
-
-    if not before_df.empty:
-        before_df["Status"] = before_df.apply(
-            lambda row: "Still detected"
-            if key(row) in after_keys
-            else "No longer detected",
-            axis=1
+        median_size = (
+            sorted_sizes[len(sorted_sizes) // 2]
+            if sorted_sizes
+            else 0
         )
 
-    if not after_df.empty:
-        after_df["Status"] = after_df.apply(
-            lambda row: "Still detected"
-            if key(row) in before_keys
-            else "New in remediated PDF",
-            axis=1
-        )
+        for line in lines:
 
-    resolved = before_df[
-        before_df["Status"] == "No longer detected"
-    ]
+            text = line["text"]
 
-    return pd.concat(
-        [resolved, after_df],
-        ignore_index=True
+            if len(text) < 3 or len(text) > 180:
+                continue
+
+            if len(text.split()) > 24:
+                continue
+
+            if re.fullmatch(r"[\W\d_]+", text):
+                continue
+
+            if text.endswith((".", ";", ",")):
+                continue
+
+            larger = (
+                median_size > 0
+                and line["size"] >= median_size * 1.15
+            )
+
+            if larger or line["bold"]:
+
+                rows.append({
+                    "Page": page_no,
+                    "Heading": text,
+                    "Font size": round(line["size"], 1),
+                    "Bold": line["bold"]
+                })
+
+    doc.close()
+
+    return pd.DataFrame(
+        rows,
+        columns=["Page", "Heading", "Font size", "Bold"]
     )
 
 
+def compare_headings(before_data, after_data):
+
+    before_df = extract_heading_candidates(before_data)
+    after_df = extract_heading_candidates(after_data)
+
+    def normalize(text):
+        return re.sub(
+            r"\s+",
+            " ",
+            str(text)
+        ).strip().casefold()
+
+    before_map = {}
+    after_map = {}
+
+    for _, row in before_df.iterrows():
+        key = normalize(row["Heading"])
+        before_map.setdefault(key, []).append(row)
+
+    for _, row in after_df.iterrows():
+        key = normalize(row["Heading"])
+        after_map.setdefault(key, []).append(row)
+
+    all_keys = list(
+        dict.fromkeys(
+            list(before_map.keys()) + list(after_map.keys())
+        )
+    )
+
+    results = []
+
+    for key in all_keys:
+
+        before_rows = before_map.get(key, [])
+        after_rows = after_map.get(key, [])
+
+        total = max(
+            len(before_rows),
+            len(after_rows)
+        )
+
+        for i in range(total):
+
+            b = before_rows[i] if i < len(before_rows) else None
+            a = after_rows[i] if i < len(after_rows) else None
+
+            if b is not None and a is not None:
+                status = "Found in both PDFs"
+
+            elif b is not None:
+                status = "Missing in After PDF"
+
+            else:
+                status = "New in After PDF"
+
+            heading_row = b if b is not None else a
+
+            results.append({
+                "Status": status,
+                "Before page": int(b["Page"]) if b is not None else "—",
+                "After page": int(a["Page"]) if a is not None else "—",
+                "Heading": heading_row["Heading"],
+                "Detection": "Font/style heuristic"
+            })
+
+    return before_df, after_df, pd.DataFrame(results)
+
+
 # ============================================================
-# ACCESSMATE UI — MINIMAL
+# SPELLING CHECK
 # ============================================================
 
-st.markdown(
-    """
-    <style>
-      .block-container { max-width: 1450px; padding-top: 1.4rem; }
-      h1 { letter-spacing: -0.035em; margin-bottom: 0.1rem; }
-      div[data-testid="stMetric"] {
-        border: 1px solid rgba(128, 128, 128, 0.22);
-        border-radius: 12px;
-        padding: 12px 14px;
-      }
-      div[data-testid="stFileUploader"] {
-        border: 1px solid rgba(128, 128, 128, 0.22);
-        border-radius: 12px;
-        padding: 10px 12px;
-      }
-    </style>
-    """,
-    unsafe_allow_html=True
+def spelling_check(data):
+
+    if SpellChecker is None:
+        return None, "pyspellchecker package is not installed."
+
+    spell = SpellChecker(language="en")
+
+    doc = pymupdf.open(stream=data, filetype="pdf")
+
+    rows = []
+    seen = set()
+
+    word_pattern = re.compile(
+        r"[A-Za-z][A-Za-z'’-]{2,}"
+    )
+
+    for page_no, page in enumerate(doc, start=1):
+
+        text = page.get_text("text") or ""
+
+        for line in text.splitlines():
+
+            line = re.sub(r"\s+", " ", line).strip()
+
+            if not line:
+                continue
+
+            words = word_pattern.findall(line)
+
+            for word in words:
+
+                if word.isupper():
+                    continue
+
+                if (
+                    len(word) > 1
+                    and any(char.isupper() for char in word[1:])
+                ):
+                    continue
+
+                if word.lower() in spell:
+                    continue
+
+                key = (
+                    page_no,
+                    word.casefold(),
+                    line.casefold()
+                )
+
+                if key in seen:
+                    continue
+
+                seen.add(key)
+
+                suggestions = spell.candidates(
+                    word.lower()
+                ) or set()
+
+                rows.append({
+                    "Page": page_no,
+                    "Possible spelling issue": word,
+                    "Suggestions": ", ".join(
+                        sorted(suggestions)[:5]
+                    ),
+                    "Context": line[:250],
+                    "Confidence": "Possible spelling issue — verify"
+                })
+
+    doc.close()
+
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "Page",
+            "Possible spelling issue",
+            "Suggestions",
+            "Context",
+            "Confidence"
+        ]
+    ), None
+
+
+def compare_spelling(before_df, after_df):
+
+    if before_df is None:
+        before_df = pd.DataFrame()
+
+    if after_df is None:
+        after_df = pd.DataFrame()
+
+    def make_key(row):
+        word = str(
+            row.get("Possible spelling issue", "")
+        ).casefold()
+
+        context = re.sub(
+            r"\s+",
+            " ",
+            str(row.get("Context", ""))
+        ).strip().casefold()
+
+        return word + "|" + context
+
+    before_map = {}
+    after_map = {}
+
+    for _, row in before_df.iterrows():
+        key = make_key(row)
+        before_map.setdefault(key, []).append(row)
+
+    for _, row in after_df.iterrows():
+        key = make_key(row)
+        after_map.setdefault(key, []).append(row)
+
+    keys = list(
+        dict.fromkeys(
+            list(before_map.keys()) + list(after_map.keys())
+        )
+    )
+
+    results = []
+
+    for key in keys:
+
+        bs = before_map.get(key, [])
+        aas = after_map.get(key, [])
+
+        for i in range(max(len(bs), len(aas))):
+
+            b = bs[i] if i < len(bs) else None
+            a = aas[i] if i < len(aas) else None
+
+            if b is not None and a is not None:
+                status = "Still flagged in After"
+
+            elif b is not None:
+                status = "No longer flagged in After"
+
+            else:
+                status = "New spelling flag in After"
+
+            row = a if a is not None else b
+
+            results.append({
+                "Status": status,
+                "Before page": int(b["Page"]) if b is not None else "—",
+                "After page": int(a["Page"]) if a is not None else "—",
+                "Word": row["Possible spelling issue"],
+                "Suggestions": row.get("Suggestions", ""),
+                "Context": row.get("Context", "")
+            })
+
+    return pd.DataFrame(results)
+
+
+# ============================================================
+# BEFORE / AFTER FINDINGS COMPARISON
+# ============================================================
+
+MANUAL_CODES = {
+    "READING_ORDER_REVIEW",
+    "TABLE_HEADER_REVIEW"
+}
+
+
+def compare_findings(before_df, after_df):
+
+    if before_df.empty:
+        before_df = pd.DataFrame(
+            columns=[
+                "Code", "Area", "Severity", "Page",
+                "Element", "Finding", "Suggested action",
+                "Confidence"
+            ]
+        )
+
+    if after_df.empty:
+        after_df = pd.DataFrame(
+            columns=[
+                "Code", "Area", "Severity", "Page",
+                "Element", "Finding", "Suggested action",
+                "Confidence"
+            ]
+        )
+
+    def row_key(row):
+        return "|".join(
+            str(row.get(key, ""))
+            for key in ["Code", "Page", "Element"]
+        )
+
+    before_map = {}
+    after_map = {}
+
+    for _, row in before_df.iterrows():
+        key = row_key(row)
+        before_map.setdefault(key, []).append(row)
+
+    for _, row in after_df.iterrows():
+        key = row_key(row)
+        after_map.setdefault(key, []).append(row)
+
+    keys = list(
+        dict.fromkeys(
+            list(before_map.keys()) + list(after_map.keys())
+        )
+    )
+
+    results = []
+
+    for key in keys:
+
+        bs = before_map.get(key, [])
+        aas = after_map.get(key, [])
+
+        for i in range(max(len(bs), len(aas))):
+
+            b = bs[i] if i < len(bs) else None
+            a = aas[i] if i < len(aas) else None
+
+            example = a if a is not None else b
+
+            manual = (
+                example.get("Code", "") in MANUAL_CODES
+                or "human review" in str(
+                    example.get("Confidence", "")
+                ).lower()
+            )
+
+            if b is not None and a is not None:
+                result = (
+                    "Manual review in both PDFs"
+                    if manual
+                    else "Still detected"
+                )
+
+            elif b is not None:
+                result = (
+                    "Manual review target only in Before"
+                    if manual
+                    else "No longer detected in After"
+                )
+
+            else:
+                result = (
+                    "Manual review target only in After"
+                    if manual
+                    else "New in After"
+                )
+
+            results.append({
+                "Type": "Manual test" if manual else "Automated / heuristic",
+                "Result": result,
+                "Code": example.get("Code", ""),
+                "Area": example.get("Area", ""),
+                "Page": example.get("Page", "Document"),
+                "Element": example.get("Element", ""),
+                "Before PDF finding": b.get("Finding", "") if b is not None else "—",
+                "After PDF finding": a.get("Finding", "") if a is not None else "—",
+                "Suggested action": example.get("Suggested action", ""),
+                "Confidence": example.get("Confidence", "")
+            })
+
+    return pd.DataFrame(results)
+
+
+# ============================================================
+# STREAMLIT APP
+# ============================================================
+
+st.title("♿ AccessMate")
+st.subheader("Your PDF Accessibility Companion")
+
+st.caption(
+    "PDF accessibility pre-screening, remediation comparison, "
+    "heading review and spelling suggestions"
 )
 
-st.title("AccessMate")
-st.caption("PDF accessibility review")
+st.info(
+    "AccessMate automated pre-screening tool. "
+    "It does not replace PAC, Acrobat or human screen-reader testing."
+)
 
-upload_left, upload_right = st.columns(2, gap="large")
+original_upload = st.file_uploader(
+    "Before Remediation PDF",
+    type=["pdf"]
+)
 
-with upload_left:
-    original_pdf = st.file_uploader(
-        "Original PDF · optional",
-        type=["pdf"],
-        key="original_pdf"
-    )
+remediated_upload = st.file_uploader(
+    "After Remediation PDF",
+    type=["pdf"]
+)
 
-with upload_right:
-    remediated_pdf = st.file_uploader(
-        "Remediated PDF",
-        type=["pdf"],
-        key="remediated_pdf"
-    )
-
-if not remediated_pdf:
+if not remediated_upload:
+    st.warning("Please upload the After Remediation PDF.")
     st.stop()
 
-with st.spinner("Checking PDF..."):
-    after = inspect_pdf(remediated_pdf.getvalue())
-    before = inspect_pdf(original_pdf.getvalue()) if original_pdf else None
+
+with st.spinner("Analyzing the PDF..."):
+
+    after = inspect_pdf(
+        remediated_upload.getvalue(),
+        remediated_upload.name
+    )
+
+    before = (
+        inspect_pdf(original_upload.getvalue(), original_upload.name)
+        if original_upload
+        else None
+    )
 
 if after.get("error"):
-    st.error(f"Could not open PDF: {after['error']}")
+    st.error(after["error"])
     st.stop()
 
+
 findings = after["findings"].copy()
-high_count = int((findings["Severity"] == "High").sum()) if not findings.empty else 0
-review_count = int((findings["Severity"] == "Review").sum()) if not findings.empty else 0
 
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Pages", len(after["pages"]))
-m2.metric("High priority", high_count)
-m3.metric("Review targets", review_count)
-m4.metric("Tagged PDF", "Yes" if after["tagged"] else "No")
 
-st.divider()
-st.subheader("Findings")
+# ============================================================
+# SUMMARY
+# ============================================================
+
+st.header("1. After PDF — Summary")
+
+high_count = (
+    int((findings["Severity"] == "High").sum())
+    if not findings.empty
+    else 0
+)
+
+review_count = (
+    int((findings["Severity"] == "Review").sum())
+    if not findings.empty
+    else 0
+)
+
+c1, c2, c3 = st.columns(3)
+
+c1.metric("Pages", len(after["pages"]))
+c2.metric("High priority", high_count)
+c3.metric("Review targets", review_count)
+
+
+# ============================================================
+# FINDINGS
+# ============================================================
+
+st.header("2. PDF Issues — With Page Numbers")
 
 if findings.empty:
-    st.success("No findings from these checks.")
-    st.caption("This is not an accessibility pass; complete assistive-technology testing.")
+    st.success("No findings were detected by these automated checks.")
 else:
-    filter_col1, filter_col2 = st.columns([2, 1])
-    all_areas = sorted(findings["Area"].dropna().unique().tolist())
-    with filter_col1:
-        selected_areas = st.multiselect(
-            "Area",
-            all_areas,
-            default=all_areas,
-            key="finding_areas"
-        )
-    with filter_col2:
-        selected_severity = st.multiselect(
-            "Priority",
-            ["High", "Review"],
-            default=["High", "Review"],
-            key="finding_priority"
-        )
-
-    filtered = findings[
-        findings["Area"].isin(selected_areas)
-        & findings["Severity"].isin(selected_severity)
-    ].copy()
-
-    st.caption(f"{len(filtered)} findings")
-    display_columns = [
-        "Severity", "Page", "Area", "Element", "Finding",
-        "Suggested action", "Confidence"
-    ]
     st.dataframe(
-        filtered[display_columns],
+        findings,
         use_container_width=True,
-        hide_index=True,
-        height=460
+        hide_index=True
     )
 
     st.download_button(
-        "Download findings CSV",
-        filtered.to_csv(index=False).encode("utf-8-sig"),
+        "Findings CSV Download",
+        findings.to_csv(index=False).encode("utf-8-sig"),
         "accessmate_findings.csv",
-        "text/csv",
-        type="primary"
-    )
-
-# Compact document details
-with st.expander("Document details"):
-    tab_tags, tab_headings, tab_pages, tab_metadata = st.tabs(
-        ["Tags", "Headings", "Pages", "Metadata"]
-    )
-    with tab_tags:
-        st.dataframe(after["tags"], use_container_width=True, hide_index=True)
-    with tab_headings:
-        st.dataframe(after["headings"], use_container_width=True, hide_index=True)
-    with tab_pages:
-        st.dataframe(after["pages"], use_container_width=True, hide_index=True)
-    with tab_metadata:
-        meta_df = pd.DataFrame(
-            [{"Property": key, "Value": value} for key, value in after["metadata"].items()]
-        )
-        st.dataframe(meta_df, use_container_width=True, hide_index=True)
-    st.caption(
-        f"Structure tree: {'Present' if after['structure_present'] else 'Missing'}"
-        f" · Language: {after['metadata'].get('Language') or 'Not set'}"
-    )
-
-# Before / after screening
-if before:
-    st.divider()
-    st.subheader("Before / after")
-    comparison = compare_findings(before, after)
-    if comparison.empty:
-        st.caption("No findings were generated in either version by these checks.")
-    else:
-        status_counts = comparison["Status"].value_counts()
-        c1, c2, c3 = st.columns(3)
-        c1.metric("No longer detected", int(status_counts.get("No longer detected", 0)))
-        c2.metric("Still detected", int(status_counts.get("Still detected", 0)))
-        c3.metric("New findings", int(status_counts.get("New in remediated PDF", 0)))
-        st.dataframe(comparison, use_container_width=True, hide_index=True, height=320)
-        st.download_button(
-            "Download comparison CSV",
-            comparison.to_csv(index=False).encode("utf-8-sig"),
-            "accessmate_comparison.csv",
-            "text/csv"
-        )
-
-# Screen-reader tester checklist
-checklist = [
-    "Document title and language",
-    "Heading navigation",
-    "Reading order",
-    "Tables and header announcements",
-    "Lists and nesting",
-    "Images and alternative text",
-    "Link purpose",
-    "Forms and labels",
-    "Page transitions and repeated content",
-    "Content completeness"
-]
-result_options = ["Not tested", "Pass", "Fail", "Needs review", "Not applicable"]
-
-if "am_results" not in st.session_state:
-    st.session_state.am_results = {}
-if "am_notes" not in st.session_state:
-    st.session_state.am_notes = {}
-
-with st.expander("Screen-reader test checklist"):
-    checklist_rows = []
-    for i, item in enumerate(checklist):
-        col_result, col_note = st.columns([1, 2])
-        with col_result:
-            current = st.session_state.am_results.get(item, "Not tested")
-            result = st.selectbox(
-                item,
-                result_options,
-                index=result_options.index(current),
-                key=f"am_result_{i}"
-            )
-            st.session_state.am_results[item] = result
-        with col_note:
-            note = st.text_input(
-                "Note",
-                value=st.session_state.am_notes.get(item, ""),
-                key=f"am_note_{i}",
-                placeholder="Page or issue"
-            )
-            st.session_state.am_notes[item] = note
-        checklist_rows.append({"Test": item, "Result": result, "Note": note})
-
-    tester, sr = st.columns(2)
-    with tester:
-        tester_name = st.text_input("Tester", key="am_tester")
-    with sr:
-        screen_reader = st.selectbox(
-            "Screen reader",
-            ["Not specified", "NVDA", "JAWS", "VoiceOver", "Narrator", "Other"],
-            key="am_sr"
-        )
-    test_date = st.date_input("Test date", value=date.today(), key="am_date")
-
-    checklist_df = pd.DataFrame(checklist_rows)
-    checklist_df["Tester"] = tester_name
-    checklist_df["Screen reader"] = screen_reader
-    checklist_df["Test date"] = str(test_date)
-    st.download_button(
-        "Download checklist CSV",
-        checklist_df.to_csv(index=False).encode("utf-8-sig"),
-        "accessmate_tester_checklist.csv",
         "text/csv"
     )
 
-st.caption("Automated and heuristic findings need human verification. Final screen-reader testing is required.")
+
+# ============================================================
+# BEFORE / AFTER COMPARISON
+# ============================================================
+
+st.header("3. Before / After Remediation Comparison")
+
+if before is not None:
+
+    comparison = compare_findings(
+        before["findings"],
+        after["findings"]
+    )
+
+    if comparison.empty:
+        st.info("No comparison findings.")
+    else:
+
+        automated = comparison[
+            comparison["Type"] == "Automated / heuristic"
+        ]
+
+        manual = comparison[
+            comparison["Type"] == "Manual test"
+        ]
+
+        st.subheader("Automated / Heuristic Results")
+
+        if automated.empty:
+            st.write("No automated comparison findings.")
+        else:
+            st.dataframe(
+                automated,
+                use_container_width=True,
+                hide_index=True
+            )
+
+        st.subheader("Manual Review Targets")
+
+        if manual.empty:
+            st.write("No manual review targets.")
+        else:
+            st.dataframe(
+                manual,
+                use_container_width=True,
+                hide_index=True
+            )
+
+        st.download_button(
+            "Before / After Findings CSV",
+            comparison.to_csv(index=False).encode("utf-8-sig"),
+            "accessmate_before_after_comparison.csv",
+            "text/csv"
+        )
+
+else:
+    st.warning(
+        "Upload the Before PDF to view the remediation comparison."
+    )
+
+
+# ============================================================
+# HEADING COMPARISON
+# ============================================================
+
+st.header("4. Headings — Before / After")
+
+if before is not None:
+
+    with st.spinner("Comparing headings..."):
+
+        before_headings, after_headings, heading_comparison = (
+            compare_headings(
+                original_upload.getvalue(),
+                remediated_upload.getvalue()
+            )
+        )
+
+    if not heading_comparison.empty:
+
+        missing = heading_comparison[
+            heading_comparison["Status"] == "Missing in After PDF"
+        ]
+
+        new = heading_comparison[
+            heading_comparison["Status"] == "New in After PDF"
+        ]
+
+        h1, h2, h3 = st.columns(3)
+
+        h1.metric("Before headings", len(before_headings))
+        h2.metric("Missing in After", len(missing))
+        h3.metric("New in After", len(new))
+
+        st.dataframe(
+            heading_comparison,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.download_button(
+            "Heading Comparison CSV",
+            heading_comparison.to_csv(index=False).encode("utf-8-sig"),
+            "accessmate_heading_comparison.csv",
+            "text/csv"
+        )
+
+    else:
+        st.info("No heading candidates were detected.")
+
+    st.caption(
+        "Heading detection is based on font size and bold style. "
+        "This is a heuristic; please verify the results visually."
+    )
+
+else:
+    st.warning(
+        "Upload the Before PDF to compare headings."
+    )
+
+
+# ============================================================
+# SPELLING CHECK
+# ============================================================
+
+st.header("5. English Spelling Review")
+
+with st.spinner("Checking spelling..."):
+
+    spelling_df, spelling_note = spelling_check(
+        remediated_upload.getvalue()
+    )
+
+if spelling_note:
+    st.warning(spelling_note)
+
+elif spelling_df is not None:
+
+    if spelling_df.empty:
+        st.success(
+            "The English spelling checker found no possible spelling issues."
+        )
+    else:
+        st.dataframe(
+            spelling_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.download_button(
+            "After PDF Spelling CSV",
+            spelling_df.to_csv(index=False).encode("utf-8-sig"),
+            "accessmate_spelling_review.csv",
+            "text/csv"
+        )
+
+    if before is not None:
+
+        before_spelling_df, before_note = spelling_check(
+            original_upload.getvalue()
+        )
+
+        if not before_note:
+
+            spelling_comparison = compare_spelling(
+                before_spelling_df,
+                spelling_df
+            )
+
+            st.subheader("Before / After Spelling Comparison")
+
+            if spelling_comparison.empty:
+                st.success("No spelling comparison flags.")
+            else:
+                st.dataframe(
+                    spelling_comparison,
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.download_button(
+                    "Spelling Comparison CSV",
+                    spelling_comparison.to_csv(index=False).encode("utf-8-sig"),
+                    "accessmate_spelling_comparison.csv",
+                    "text/csv"
+                )
+
+st.caption(
+    "The spelling checker checks English words only. "
+    "Names, technical terms, and abbreviations may be flagged incorrectly. "
+    "Please verify each suggestion."
+)
+
+
+# ============================================================
+# TAG SUMMARY
+# ============================================================
+
+st.header("6. PDF Structure Tags")
+
+if after["tags"].empty:
+    st.write("No structure tags were found.")
+else:
+    st.dataframe(
+        after["tags"],
+        use_container_width=True,
+        hide_index=True
+    )
+
+
+# ============================================================
+# PAGE DETAILS
+# ============================================================
+
+st.header("7. Page-by-Page Details")
+
+st.dataframe(
+    after["pages"],
+    use_container_width=True,
+    hide_index=True
+)
+
+
+# ============================================================
+# METADATA
+# ============================================================
+
+with st.expander("PDF Metadata"):
+    st.json(after["metadata"])
+
+
+# ============================================================
+# SCREEN READER CHECKLIST
+# ============================================================
+
+st.header("8. Screen Reader Testing Checklist")
+
+check_items = [
+    "Document title and language",
+    "Heading navigation",
+    "Reading order",
+    "Table header announcements",
+    "List navigation",
+    "Image alternative text",
+    "Link text",
+    "Form labels and instructions",
+    "Page transitions",
+    "Content completeness"
+]
+
+if "check_results" not in st.session_state:
+    st.session_state.check_results = {
+        item: "Not tested"
+        for item in check_items
+    }
+
+if "check_notes" not in st.session_state:
+    st.session_state.check_notes = {
+        item: ""
+        for item in check_items
+    }
+
+with st.form("screen_reader_checklist"):
+
+    for item in check_items:
+
+        st.markdown(f"**{item}**")
+
+        col1, col2 = st.columns([1, 2])
+
+        with col1:
+            st.session_state.check_results[item] = st.selectbox(
+                "Test result",
+                [
+                    "Not tested",
+                    "Pass",
+                    "Fail",
+                    "Needs review",
+                    "Not applicable"
+                ],
+                key=f"result_{item}"
+            )
+
+        with col2:
+            st.session_state.check_notes[item] = st.text_input(
+                "Tester notes",
+                key=f"notes_{item}"
+            )
+
+    tester = st.text_input("Tester name / initials")
+    screen_reader = st.selectbox(
+        "Screen reader",
+        ["NVDA", "JAWS", "VoiceOver", "Narrator", "Other"]
+    )
+
+    test_date = st.date_input(
+        "Test date",
+        value=datetime.today().date()
+    )
+
+    save_checklist = st.form_submit_button(
+        "Save Checklist"
+    )
+
+    if save_checklist:
+        st.success("Checklist results were saved for this session.")
+
+
+# ============================================================
+# EXPORT REPORT
+# ============================================================
+
+st.header("9. Export Report")
+
+report = {
+    "tool": "AccessMate",
+    "generated": datetime.now().isoformat(),
+    "before_pdf": original_upload.name if original_upload else None,
+    "after_pdf": remediated_upload.name,
+    "findings": findings.fillna("").to_dict(orient="records"),
+    "pages": after["pages"].fillna("").to_dict(orient="records"),
+    "tags": after["tags"].fillna("").to_dict(orient="records"),
+    "metadata": after["metadata"],
+    "screen_reader_checklist": {
+        "tester": st.session_state.get("tester", ""),
+        "screen_reader": st.session_state.get(
+            "screen_reader",
+            "Not specified"
+        ),
+        "results": st.session_state.check_results,
+        "notes": st.session_state.check_notes
+    },
+    "limitations": [
+        "Automated checks may miss issues or produce false positives.",
+        "Spelling checker is English-only.",
+        "Heading comparison uses font/style heuristics.",
+        "Reading order and table header associations require human testing.",
+        "AccessMate does not certify PDF/UA or WCAG conformance."
+    ]
+}
+
+report_json = json.dumps(
+    report,
+    ensure_ascii=False,
+    indent=2,
+    default=str
+)
+
+st.download_button(
+    "Complete JSON Report",
+    report_json.encode("utf-8"),
+    "accessmate_report.json",
+    "application/json"
+)
+
+st.caption(
+    "AccessMate is an accessibility pre-screening tool. "
+    "Final verification requires a PDF accessibility checker "
+    "and screen-reader testing."
+)
