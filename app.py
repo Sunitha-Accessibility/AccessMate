@@ -20,6 +20,129 @@ st.set_page_config(
     layout="wide"
 )
 
+st.markdown("""
+
+<style>
+:root {
+  --am-bg: __AM_BG__;
+  --am-accent: __AM_ACCENT__;
+  --am-text: __AM_TEXT__;
+  --am-panel: #14223A;
+  --am-line: rgba(145, 190, 235, .24);
+}
+.stApp {
+  background:
+    radial-gradient(ellipse at 8% 2%, color-mix(in srgb, var(--am-accent) 18%, transparent), transparent 36%),
+    radial-gradient(ellipse at 92% 8%, rgba(126, 78, 214, .16), transparent 32%),
+    linear-gradient(145deg, var(--am-bg), #0A1527 58%, #11162B);
+  color: var(--am-text);
+}
+[data-testid="stHeader"] { background: rgba(5, 12, 24, .35); }
+[data-testid="stSidebar"] {
+  background: linear-gradient(180deg, #0B1830 0%, #10152B 100%);
+  border-right: 1px solid var(--am-line);
+}
+[data-testid="stSidebar"] * { color: #EAF2FF; }
+.block-container { max-width: 1450px; padding-top: 2rem; padding-bottom: 3rem; }
+h1, h2, h3 { color: var(--am-text) !important; letter-spacing: -.025em; }
+h2 { margin-top: 1.35rem !important; }
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stCaptionContainer"] { color: var(--am-text); opacity: .88; }
+
+.am-hero {
+  position: relative; overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--am-accent) 34%, transparent);
+  border-radius: 26px; padding: 30px 34px; margin: 0 0 20px 0;
+  background: linear-gradient(125deg, rgba(21, 48, 82, .96), rgba(36, 29, 75, .90));
+  box-shadow: 0 22px 55px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.10);
+  transform: perspective(1000px) rotateX(1deg);
+}
+.am-hero:before {
+  content: ""; position: absolute; width: 260px; height: 260px; right: -65px; top: -110px;
+  border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--am-accent) 34%, transparent), transparent 70%);
+  filter: blur(5px); pointer-events: none;
+}
+.am-kicker { text-transform: uppercase; letter-spacing: .18em; font-size: .72rem; font-weight: 700; color: #A8E8FF; margin-bottom: 10px; }
+.am-title { font-size: clamp(2.1rem, 4vw, 3.6rem); line-height: 1.03; font-weight: 850; color: #FFFFFF; text-shadow: 0 5px 22px rgba(70,160,255,.24); margin: 0; }
+.am-subtitle { color: #E0EBFA; font-size: 1.02rem; margin-top: 12px; max-width: 760px; }
+.am-chip { display: inline-block; margin-top: 16px; padding: 7px 12px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--am-accent) 40%, transparent); background: rgba(103,213,255,.10); color: #D6F5FF; font-size: .78rem; }
+
+[data-testid="stFileUploader"] section {
+  border: 1px dashed color-mix(in srgb, var(--am-accent) 68%, transparent) !important;
+  border-radius: 20px !important;
+  background: linear-gradient(145deg, rgba(20, 42, 69, .90), rgba(18, 24, 48, .88)) !important;
+  box-shadow: 0 14px 35px rgba(0,0,0,.20), inset 0 1px 0 rgba(255,255,255,.06);
+  transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease;
+}
+[data-testid="stFileUploader"] section:hover {
+  transform: translateY(-2px); border-color: var(--am-accent) !important;
+  box-shadow: 0 18px 42px rgba(37, 143, 224, .17);
+}
+[data-testid="stFileUploader"] label,
+[data-testid="stFileUploader"] small,
+[data-testid="stFileUploader"] span,
+[data-testid="stFileUploader"] p { color: #EAF2FF !important; opacity: 1 !important; }
+[data-testid="stFileUploader"] button {
+  background: linear-gradient(135deg, var(--am-accent), #6556C8) !important;
+  color: #07111F !important; border: 1px solid rgba(190, 235, 255, .55) !important;
+  border-radius: 12px !important; font-weight: 700 !important;
+}
+[data-testid="stFileUploader"] button:hover { filter: brightness(1.08); transform: translateY(-1px); }
+
+.stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] button {
+  border: 1px solid color-mix(in srgb, var(--am-accent) 48%, transparent);
+  border-radius: 13px; color: #07111F;
+  background: linear-gradient(135deg, var(--am-accent), #9A8CFF);
+  box-shadow: 0 8px 22px rgba(36, 100, 190, .22), inset 0 1px 0 rgba(255,255,255,.18);
+  font-weight: 700; transition: transform .18s ease, box-shadow .18s ease;
+}
+.stButton > button:hover, .stDownloadButton > button:hover, [data-testid="stFormSubmitButton"] button:hover {
+  transform: translateY(-2px); box-shadow: 0 14px 30px rgba(54, 123, 222, .32);
+}
+[data-testid="stMetric"] {
+  border: 1px solid var(--am-line); border-radius: 18px; padding: 17px 18px;
+  background: linear-gradient(145deg, rgba(26, 45, 72, .92), rgba(16, 24, 45, .90));
+  box-shadow: 0 12px 28px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.07);
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+[data-testid="stMetric"]:hover { transform: translateY(-3px); box-shadow: 0 20px 36px rgba(0,0,0,.30); }
+[data-testid="stMetricLabel"] { color: #C5D7F0 !important; }
+[data-testid="stMetricValue"] { color: #F6FBFF !important; }
+[data-testid="stDataFrame"], [data-testid="stTable"] { border: 1px solid var(--am-line); border-radius: 15px; overflow: hidden; }
+[data-testid="stExpander"] { border: 1px solid var(--am-line); border-radius: 15px; background: rgba(14, 26, 46, .48); }
+
+/* Light info/warning boxes with high-contrast dark text */
+[data-testid="stAlert"] {
+  background: #EAF2FF !important;
+  border: 1px solid #C4D6F0 !important;
+  border-radius: 15px !important;
+}
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] div,
+[data-testid="stAlert"] span {
+  color: #101827 !important; opacity: 1 !important;
+}
+[data-testid="stAlert"] svg { color: #263A58 !important; }
+
+.stSelectbox label, .stTextInput label, .stCheckbox label, .stRadio label,
+.stMultiSelect label, .stNumberInput label, .stDateInput label { color: var(--am-text) !important; }
+input, textarea, [data-baseweb="select"] > div { border-radius: 11px !important; }
+hr { border-color: rgba(157,190,255,.20) !important; }
+@media (max-width: 700px) {
+  .block-container { padding: 1rem .8rem 2rem; }
+  .am-hero { padding: 23px 20px; border-radius: 22px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *:before, *:after { transition: none !important; animation: none !important; transform: none !important; }
+}
+</style>
+
+""".replace("__AM_BG__", "#0B1425")
+  .replace("__AM_ACCENT__", "#54C8F5")
+  .replace("__AM_TEXT__", "#EAF2FF"), unsafe_allow_html=True)
+
+
 
 # ============================================================
 # PDF HELPERS
@@ -934,26 +1057,47 @@ def compare_findings(before_df, after_df):
 # STREAMLIT APP
 # ============================================================
 
-st.title("♿ AccessMate")
-st.subheader("Your PDF Accessibility Companion")
+with st.sidebar:
+    st.markdown("## Workflow")
+    st.markdown(
+        "1. Upload the original PDF (optional)\n"
+        "2. Upload the remediated PDF\n"
+        "3. Review findings and changes\n"
+        "4. Complete the screen-reader test checklist\n"
+        "5. Export the handoff report"
+    )
+    st.markdown("---")
+    st.caption(
+        "For sensitive documents, upload only files you are permitted to process. "
+        "Files are handled in this Streamlit session; the app does not intentionally save them to disk."
+    )
 
-st.caption(
-    "PDF accessibility pre-screening, remediation comparison, "
-    "heading review and spelling suggestions"
-)
+st.markdown("""
+<div class="am-hero">
+  <div class="am-kicker">PDF Accessibility • Review • Remediation</div>
+  <div class="am-title">AccessMate</div>
+  <div class="am-subtitle">Your PDF Accessibility Companion — find potential barriers, verify remediation, and prepare a screen-reader handoff.</div>
+  <div class="am-chip">♿ Accessibility pre-screening workspace</div>
+</div>
+""", unsafe_allow_html=True)
 
 st.info(
-    "AccessMate automated pre-screening tool. "
-    "It does not replace PAC, Acrobat or human screen-reader testing."
+    "AccessMate provides automated and heuristic pre-screening. "
+    "It does not replace PAC/Acrobat validation or human screen-reader testing."
+)
+
+st.markdown("### Upload your documents")
+st.caption(
+    "Add the original PDF to compare remediation. Upload the updated PDF to run the accessibility pre-screen."
 )
 
 original_upload = st.file_uploader(
-    "Before Remediation PDF",
+    "Original PDF · Before remediation (optional)",
     type=["pdf"]
 )
 
 remediated_upload = st.file_uploader(
-    "After Remediation PDF",
+    "Remediated PDF · Ready for review",
     type=["pdf"]
 )
 
